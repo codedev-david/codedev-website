@@ -5,8 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+concurrency:
+  group: deploy
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -14,45 +15,30 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      # Deploy over EXPLICIT FTPS with curl (--ssl-reqd requires TLS — never plaintext)
-      # + retries. Same shared host as termpolis.com; it intermittently resets the
-      # control socket during the FTPS handshake (`read ECONNRESET`), so curl's
-      # --retry/--retry-all-errors rides out those transient resets.
-      #
-      # `-k` (insecure): this shared host serves an FTPS certificate that does NOT
-      # match FTP_HOST (curl error 60), so strict verification can't pass. The transfer
-      # stays TLS-ENCRYPTED; -k only skips server-identity verification.
-      #
-      # IMPORTANT: the codedev@codedev.llc FTP account's home is the shared public_html
-      # root (the SAME root that serves termpolis.com). codedev.llc is an addon domain
-      # whose document root is the "codedev.llc/" subfolder inside public_html, so we
-      # MUST upload under that prefix. Do NOT deploy to "/" — that overwrites the live
-      # termpolis.com files. --ftp-create-dirs creates remote dirs as needed.
-      # .github/, .gitignore, and README.md aren't web content.
-      - name: Deploy to codedev.llc (FTPS via curl, retried)
+      # codedev.llc is served by nginx on the VPS (moved off GoDaddy 2026-12-05).
+      # The deploy key in VPS_SSH_KEY is locked on the server (rrsync) to /var/www/codedev.llc,
+      # so "/" below IS that folder, and the key can do nothing else (no shell).
+      # --delete mirrors the repo: a file deleted from git is deleted from the site.
+      - name: Deploy to the VPS (rsync over ssh)
         env:
-          FTP_HOST: ${{ secrets.FTP_HOST }}
-          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
-          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
         run: |
-          set -uo pipefail
-          if [ -z "${FTP_HOST:-}" ] || [ -z "${FTP_USERNAME:-}" ] || [ -z "${FTP_PASSWORD:-}" ]; then
-            echo "::notice::FTP secrets not set yet — skipping deploy. Add FTP_HOST, FTP_USERNAME, and FTP_PASSWORD (same values as termpolis-website), then re-run this workflow."
-            exit 0
-          fi
-          files=$(git ls-files | grep -vE '^(\.github/|\.gitignore$|README\.md$)')
-          rc=0; n=0; ok=0
-          while IFS= read -r f; do
-            [ -n "$f" ] && [ -f "$f" ] || continue
-            n=$((n+1))
-            if curl --ssl-reqd -k -sS --retry 5 --retry-all-errors --connect-timeout 30 \
-                 --ftp-create-dirs --user "$FTP_USERNAME:$FTP_PASSWORD" \
-                 -T "$f" "ftp://$FTP_HOST/codedev.llc/${f// /%20}"; then # %20-encode spaces in remote path
-              ok=$((ok+1))
-            else
-              echo "  FAILED: $f"; rc=1
-            fi
-          done <<< "$files"
-          echo "Uploaded $ok/$n files to codedev.llc/."
-          if [ "$rc" -ne 0 ]; then echo "::error::One or more files failed to upload after retries."; fi
-          exit $rc
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          mkdir _site
+          git archive HEAD | tar -x -C _site
+          rm -rf _site/.github _site/.gitignore _site/README.md
+          rsync -rlptz --delete --chmod=D755,F644 \
+            -e "ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes" \
+            _site/ "deploy@${VPS_HOST}:/"
+          echo "Deployed $(find _site -type f | wc -l) files."
+
+      - name: Check the live site
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' --retry 3 https://codedev.llc/)
+          echo "https://codedev.llc/ -> $code"
+          test "$code" = 200
