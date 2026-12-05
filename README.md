@@ -20,14 +20,15 @@ language as [termpolis.com](https://termpolis.com).
 
 ## Deploy
 
-Pushing to `main` triggers **`.github/workflows/deploy.yml`**, which mirrors every
-tracked web file over FTPS to the `codedev.llc/` document root on the shared host
-(the same host as termpolis.com — `codedev.llc` is an addon domain).
+Pushing to `main` triggers **`.github/workflows/deploy.yml`**, which rsyncs every
+tracked web file over SSH to `/var/www/codedev.llc` on the VPS (nginx behind
+Cloudflare; moved off GoDaddy shared hosting 2026-12-05). The deploy key is locked
+on the server (rrsync) to that one directory.
 
-Requires three repository secrets (same values as the `termpolis-website` repo):
+Requires three repository secrets:
 
-- `FTP_HOST`
-- `FTP_USERNAME`
-- `FTP_PASSWORD`
+- `VPS_HOST` (the VPS IP, not the Cloudflare-proxied name)
+- `VPS_SSH_KEY` (private half of the rrsync-locked deploy key)
+- `VPS_KNOWN_HOSTS` (pinned `ssh-keyscan` line)
 
 You can also run it manually from the **Actions** tab (workflow_dispatch).
